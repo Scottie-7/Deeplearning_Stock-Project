@@ -1,3 +1,4 @@
+import argparse
 import copy
 import glob
 import os
@@ -22,7 +23,8 @@ from src.fi2010.train_fi2010_deeplob import (
 )
 from src.fi2010.baselines_fi2010 import LSTMAttention, calib_report
 
-BASE = os.path.expanduser("~/sonar_track_c/data/fi2010")
+DEFAULT_DATA_DIR = "data/fi2010"
+DEFAULT_OUT_DIR = "checkpoints/fi2010"
 SEEDS = (42, 43, 44)
 PURGE = 100
 T_WIN = 100
@@ -50,10 +52,10 @@ def load_file_stock_blocks(path: str, sonar_norm: bool, horizon_col: int = 148, 
     return blocks, bounds
 
 
-def get_perstock_blocks(sonar_norm: bool, verbose: bool = False):
-    tr_files = sorted(glob.glob(os.path.join(BASE, "Train_*.txt")))
-    te_files = sorted(glob.glob(os.path.join(BASE, "Test_*.txt")))
-    assert len(tr_files) == 1 and len(te_files) == 3, "Expected 1 Train and 3 Test FI-2010 files"
+def get_perstock_blocks(data_dir: str, sonar_norm: bool, verbose: bool = False):
+    tr_files = sorted(glob.glob(os.path.join(data_dir, "Train_*.txt")))
+    te_files = sorted(glob.glob(os.path.join(data_dir, "Test_*.txt")))
+    assert len(tr_files) == 1 and len(te_files) == 3, f"Expected 1 Train_*.txt and 3 Test_*.txt in {data_dir}; pass --data-dir <path>"
 
     tr_raw_blocks, tr_bounds = load_file_stock_blocks(tr_files[0], sonar_norm=sonar_norm, verbose=verbose)
     train_blocks, val_blocks = [], []
@@ -231,8 +233,7 @@ def train_seq_3seed(
     val_blocks,
     test_blocks,
     device,
-    ckpt_filename: str,
-):
+    ckpt_filename: str, out_dir=DEFAULT_OUT_DIR):
     print(f"\n=== {section_title} ===", flush=True)
     tr_ds, va_ds, te_ds = build_window_datasets(train_blocks, val_blocks, test_blocks, T=T_WIN)
     va_ld = DataLoader(va_ds, batch_size=256, shuffle=False, num_workers=4, pin_memory=True)
@@ -299,7 +300,8 @@ def train_seq_3seed(
             best_overall_seed = s
             best_overall_ep = best_ep
 
-    ckpt_path = os.path.join(BASE, ckpt_filename)
+    os.makedirs(out_dir, exist_ok=True)
+    ckpt_path = os.path.join(out_dir, ckpt_filename)
     torch.save(best_overall_state, ckpt_path)
     print(
         f"Saved best-val {short_name} checkpoint (Seed {best_overall_seed}, Ep {best_overall_ep}, Val F1={best_overall_val:.4f}) -> {ckpt_path}",
@@ -310,15 +312,26 @@ def train_seq_3seed(
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
+    ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
+    ap.add_argument("--smoke-test", action="store_true")
+    args = ap.parse_args()
     t_start = time.time()
     device, dev_name = select_device()
     dev_str = str(device) if device.type == "cuda" else "cpu"
     print(f"Device: {device} ({dev_name})", flush=True)
 
-    son_tr, son_va, son_te, tr_bounds = get_perstock_blocks(sonar_norm=True, verbose=True)
-    raw_tr, raw_va, raw_te, _ = get_perstock_blocks(sonar_norm=False, verbose=True)
+    son_tr, son_va, son_te, tr_bounds = get_perstock_blocks(args.data_dir, sonar_norm=True, verbose=True)
+    raw_tr, raw_va, raw_te, _ = get_perstock_blocks(args.data_dir, sonar_norm=False, verbose=True)
 
     print_perstock_summary(son_tr, son_va, son_te, tr_bounds)
+    if args.smoke_test:
+        os.makedirs(args.out_dir, exist_ok=True)
+        xb, yb = next(iter(DataLoader(WindowArrayDataset(son_tr[0][0], son_tr[0][1], T_WIN), batch_size=32)))
+        m = DeepLOB(3).to(device); loss = nn.CrossEntropyLoss()(m(xb.to(device)), yb.to(device)); loss.backward()
+        ckpt = os.path.join(args.out_dir, "smoke_test_deeplob.pt"); torch.save(m.state_dict(), ckpt)
+        print(f"[SMOKE TEST PASSED] loss={loss.item():.4f} ckpt={ckpt} ({time.time()-t_start:.1f}s)", flush=True); return
 
     # 1. Tabular baselines (Majority, RF, MLP, XGBoost 160f, XGBoost 40f ablation)
     rf_rows, mlp_rows, xgb_rows, xgb40_rows = run_tabular_suite(son_tr, son_va, son_te, dev_str)
@@ -334,7 +347,7 @@ def main():
         val_blocks=son_va,
         test_blocks=son_te,
         device=device,
-        ckpt_filename="perstock_lstm_attention_v3_sonar_norm_T100_k100.pt",
+        out_dir=args.out_dir, ckpt_filename="perstock_lstm_attention_v3_sonar_norm_T100_k100.pt",
     )
 
     # 3. DeepLOB sonar_norm T=100 (25 epochs, 3 seeds)
@@ -348,7 +361,7 @@ def main():
         val_blocks=son_va,
         test_blocks=son_te,
         device=device,
-        ckpt_filename="perstock_deeplob_sonar_norm_T100_k100.pt",
+        out_dir=args.out_dir, ckpt_filename="perstock_deeplob_sonar_norm_T100_k100.pt",
     )
 
     # 4. DeepLOB decpre T=100 (25 epochs, 3 seeds)
@@ -362,7 +375,7 @@ def main():
         val_blocks=raw_va,
         test_blocks=raw_te,
         device=device,
-        ckpt_filename="perstock_deeplob_decpre_T100_k100.pt",
+        out_dir=args.out_dir, ckpt_filename="perstock_deeplob_decpre_T100_k100.pt",
     )
 
     print("\n================ FINAL PER-STOCK 3-SEED MASTER SUMMARY (ddof=1, n=3) ================", flush=True)

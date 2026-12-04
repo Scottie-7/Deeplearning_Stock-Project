@@ -27,4 +27,12 @@ Limit Order Book (LOB) preprocessing, atomic Parquet persistence, spatial repres
 ## Setup & Execution
 1. **Install:** `python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt`
 2. **Run Offline Synthetic Smoke Test (No API Keys):** `python src/main.py`
-3. **Reproduce FI-2010 Per-Stock Benchmark:** `CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONPATH=. python -u src/fi2010/run_perstock_clean.py`
+3. **Prepare FI-2010 Data:** Download `NoAuction_DecPre` from [Fairdata Etsin](https://etsin.fairdata.fi/dataset/73eb48d7-4dbc-4a10-a52a-da745b47a649) and place these 4 files into `./data/fi2010/` (or pass `--data-dir <path>`):
+   - `Train_Dst_NoAuction_DecPre_CF_7.txt`
+   - `Test_Dst_NoAuction_DecPre_CF_7.txt`
+   - `Test_Dst_NoAuction_DecPre_CF_8.txt`
+   - `Test_Dst_NoAuction_DecPre_CF_9.txt`
+4. **Quick Reproducibility Smoke Test (Real FI-2010 Load + 1-Batch GPU Step):**
+   `PYTHONPATH=. python -u src/fi2010/run_perstock_clean.py --data-dir ./data/fi2010 --out-dir ./checkpoints/fi2010 --smoke-test`
+5. **Reproduce Full 3-Seed FI-2010 Per-Stock Benchmark (Requires GPU):**
+   `CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONPATH=. python -u src/fi2010/run_perstock_clean.py --data-dir ./data/fi2010 --out-dir ./checkpoints/fi2010`
